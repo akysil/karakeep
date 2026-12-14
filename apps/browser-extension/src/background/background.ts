@@ -12,7 +12,10 @@ import {
 import { getApiClient, initializeClients } from "../utils/trpc";
 import { MessageType } from "../utils/type";
 import { isHttpUrl } from "../utils/url";
-import { NEW_BOOKMARK_REQUEST_KEY_NAME } from "./protocol";
+import {
+  MAX_RESOURCE_SIZE_MB,
+  NEW_BOOKMARK_REQUEST_KEY_NAME,
+} from "./protocol";
 
 const OPEN_KARAKEEP_ID = "open-karakeep";
 const ADD_LINK_TO_KARAKEEP_ID = "add-link";
@@ -349,20 +352,51 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   await checkAndUpdateIcon(tabId);
 });
 
-// Listen for REFRESH_BADGE messages from popup and update badge accordingly
-chrome.runtime.onMessage.addListener(async (msg) => {
-  if (msg && msg.type) {
-    if (msg.currentTab && msg.type === MessageType.BOOKMARK_REFRESH_BADGE) {
-      console.log(
-        "Received REFRESH_BADGE message for tab:",
-        msg.currentTab.url,
-      );
-      if (msg.currentTab.url) {
-        await clearBadgeStatus(msg.currentTab.url);
-      }
-      if (typeof msg.currentTab.id === "number") {
-        await checkAndUpdateIcon(msg.currentTab.id);
-      }
-    }
+async function fetchMedia(url: string) {
+  const response = await fetch(url, { credentials: "omit" });
+  if (!response.ok) return null;
+
+  // SingleFile can infer the image type from the bytes for untyped responses.
+  const type = response.headers.get("content-type");
+  if (
+    type &&
+    !/^(image\/|audio\/|video\/|application\/octet-stream\b)/i.test(type)
+  ) {
+    return null;
+  }
+
+  const blob = await response.blob();
+  if (blob.size > MAX_RESOURCE_SIZE_MB * 1024 * 1024) return null;
+
+  // Use a data URL because Chrome serializes runtime messages as JSON.
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (
+    msg?.type === MessageType.FETCH_MEDIA &&
+    sender.tab &&
+    isHttpUrl(msg.url)
+  ) {
+    fetchMedia(msg.url).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+  if (msg?.type === MessageType.BOOKMARK_REFRESH_BADGE && msg.currentTab) {
+    return refreshBadge(msg.currentTab);
   }
 });
+
+async function refreshBadge(tab: chrome.tabs.Tab) {
+  console.log("Received REFRESH_BADGE message for tab:", tab.url);
+  if (tab.url) {
+    await clearBadgeStatus(tab.url);
+  }
+  if (typeof tab.id === "number") {
+    await checkAndUpdateIcon(tab.id);
+  }
+}
