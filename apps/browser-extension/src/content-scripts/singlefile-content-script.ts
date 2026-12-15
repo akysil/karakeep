@@ -4,6 +4,10 @@
 
 import { getPageData, init } from "single-file-core/single-file.js";
 
+import { MAX_RESOURCE_SIZE_MB } from "../background/protocol";
+import { MessageType } from "../utils/type";
+import { isHttpUrl } from "../utils/url";
+
 declare global {
   interface Window {
     __karakeepSingleFileLoaded__?: boolean;
@@ -15,7 +19,26 @@ declare global {
 if (!window.__karakeepSingleFileLoaded__) {
   window.__karakeepSingleFileLoaded__ = true;
 
-  init({});
+  init({
+    async fetch(url: string, options: RequestInit) {
+      try {
+        return await fetch(url, {
+          ...options,
+          cache: "force-cache",
+          referrerPolicy: "strict-origin-when-cross-origin",
+        });
+      } catch (error) {
+        if (!isHttpUrl(url)) throw error;
+        const dataUrl = await chrome.runtime.sendMessage({
+          type: MessageType.FETCH_MEDIA,
+          url,
+        });
+        if (!dataUrl) throw error;
+        const response = await fetch(dataUrl);
+        return new Response(response.body, { headers: response.headers });
+      }
+    },
+  });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === "CAPTURE_PAGE") {
@@ -54,7 +77,7 @@ async function captureCurrentPage(opts: {
       removeAlternativeImages: true,
       groupDuplicateImages: true,
       maxResourceSizeEnabled: true,
-      maxResourceSize: 10,
+      maxResourceSize: MAX_RESOURCE_SIZE_MB,
     },
     {},
     document,
